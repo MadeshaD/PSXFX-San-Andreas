@@ -1,3 +1,5 @@
+<img width="1920" alt="PSXFX Logo" src="https://github.com/user-attachments/assets/b2d5d765-b922-4d92-a4c8-ab80b94296b5" />
+
 # PSXFX San Andreas
 
 **PSXFX** is a plugin that recreates the signature look of the original PlayStation’s 3D graphics in GTA San Andreas. It changes the way geometry, textures, colors, and interface are rendered during gameplay. The original models and textures remain untouched.

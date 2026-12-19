@@ -48,7 +48,7 @@ extern "C" __declspec(dllexport) void InitializeASI() {
         FILE* f = _wfopen(logPath.c_str(), L"wb");
         if (f)
             fclose(f);
-        Log("PSXFX.SA 0.40 / x86");
+        Log("PSXFX.SA 0.41 / x86");
     }
     if (!sites::compatible()) {
         Log("Unsupported executable layout, expected GTA SA 1.0 US x86");

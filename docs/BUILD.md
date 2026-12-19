@@ -1,4 +1,4 @@
-# Building and validating 0.40
+# Building and validating 0.41
 
 Run commands in the directory containing PSXFX.SA.ini. MinGW-w64 with the 32-bit Windows target and Python 3 are sufficient for the release build. Set CXX to i686-w64-mingw32-g++-posix when the distribution requires an explicit compiler variant.
 

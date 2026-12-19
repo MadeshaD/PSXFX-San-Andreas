@@ -71,6 +71,11 @@ int main() {
     call(0x53eabf, 0x600000);
     assert(!sites::stage(0x53eabf, 0x53df40, (sites::Stage)0x21300000, next));
     assert(sites::target(0x53eabf) == 0x600000);
+    memcpy((void*)0x57ca3d, "\x8d\x87\xcc\x00\x00\x00\x6a\x04\x50\x56", 10);
+    call(0x57ca47, 0x538950);
+    for (auto at : {0x5744fd, 0x57d162, 0x57d2a6})
+        call(at, 0x7f8a90);
+    call(0x574509, 0x745c70);
     call(0x746350, 0x7f84f0);
     call(0x57d11a, 0x600000);
     call(0x57d136, 0x7f84e0);
@@ -81,6 +86,16 @@ int main() {
     assert(sites::target(0x746350) == uint32_t(uintptr_t(SetMSAA)));
     assert(sites::target(0x57d11a) == 0x600000);
     assert(sites::target(0x57d136) == uint32_t(uintptr_t(MenuMaxMSAA)));
+    assert(sites::target(0x57ca47) == uint32_t(uintptr_t(ReadMSAA)));
+    for (auto at : {0x5744fd, 0x57d162, 0x57d2a6})
+        assert(sites::target(at) == uint32_t(uintptr_t(KeepMSAAOff)));
+    assert(sites::target(0x574509) == 0x745c70);
+    for (UINT level : {1u, 2u, 4u, 8u}) {
+        *(UINT*)0xba6810 = *(UINT*)0xba6814 = level;
+        *(UINT*)0xba681c = 17;
+        assert(KeepMSAAOff(level) == 1);
+        assert(*(UINT*)0xba6810 == 1 && *(UINT*)0xba6814 == 1 && *(UINT*)0xba681c == 17);
+    }
     munmap(p, 0x900000);
     puts("PASS: layout detection, foreign callbacks, modified calls, applied/pending MSAA");
 }

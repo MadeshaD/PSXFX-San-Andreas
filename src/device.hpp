@@ -75,7 +75,12 @@ static bool AttachDevice(IDirect3DDevice9* d) {
 // RsInitialiseRW tests the original RwBool immediately after this call.
 static int __cdecl StartRenderWareWithUI() {
     using EngineStart = int(__cdecl*)();
-    LockMenuMSAA();
+    // A loader can attach after video mode selection but before RwEngineStart.
+    if (*reinterpret_cast<UINT*>(0x8E2430) > 1 && !*reinterpret_cast<void**>(0xC97C28) &&
+        sites::match(0x7F84F0, "\xa1\x2c\x24\x8e\x00\x57\x8b\x7c\x24\x08"))
+        SetMSAA(1);
+    else
+        LockMenuMSAA();
     int result = reinterpret_cast<EngineStart>(0x7F2E70)();
     if (result && !failed) {
         auto* renderer = *reinterpret_cast<IDirect3DDevice9**>(0xC97C28);

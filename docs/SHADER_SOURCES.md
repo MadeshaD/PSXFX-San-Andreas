@@ -1,104 +1,34 @@
-# Shader references and adaptation boundaries
+# Sources and rendering decisions
 
-Reviewed 2026-10-30. These are independent renderer integrations, not drop-in
-D3D9 replacements. Source references were fetched read-only; no external Unity,
-Godot, textures or models are bundled. Shared mathematical techniques do not
-imply identical lighting, projection conventions or hardware emulation.
+The 0.36 tree already combined several techniques. Only some earlier choices resembled the Unity examples. The requested baseline uses nearest screen rounding and a smooth radial limit on UV displacement. The discarded floor-NDC and clip-XY alternatives stay removed.
 
-## dsoft20 / psx_retroshader
+## psx_retroshader
 
-Repository: https://github.com/dsoft20/psx_retroshader
-Reviewed commit: d6754070390529d0b50c3b3bef3d087e731e9e45
-Shader: https://github.com/dsoft20/psx_retroshader/blob/d6754070390529d0b50c3b3bef3d087e731e9e45/Assets/Shaders/psx-vertexlit.shader
-License: MIT, Copyright (c) 2015 dsoft20; retained in THIRD_PARTY_NOTICES.md.
+| Input files under Assets/Shaders | Behaviour in this build |
+| --- | --- |
+| psx-unlit, psx-unlit_noambient, psx-vertexlit | The RenderWare declaration, lighting flag, material sources and prelit vertex colors select the applicable lighting. Directional, point and spot lights use the active D3D9 light parameters. Prelit colors are not multiplied by ambient a second time. |
+| Trasparent group | The input texture and vertex alpha feed the existing alpha test and blend settings. Fog and display quantization affect RGB only. |
+| Reflective Add and Mult groups | A compatible fixed-function stage with a bound cube texture, reflection vector, preserved alpha and Add or Modulate selects the reflective variant. The camera-space normal and incident vector determine the lookup. The stage can supply a 3D texture matrix. GTA materials using 2D chrome, lightmaps or custom shaders retain their own pass. No cube texture is fabricated. |
+| Fog and distant geometry | Optional radial distance uses the complete view vector when available. Legacy vertex shaders supply view depth only. The optional far cutoff uses a pixel discard at the weather fog end. No vertex is given a zero projection denominator. |
+| Resources/cPrecision.shader and imageEffects/cPrecision.cs | ColorMode 1 uses floor quantization, 2 adds an optional lookup from the channel average and screen Y. Set Dither to 0 for pure floor quantization. RGB precision remains configurable per channel. |
+| Billboard/billboard.cs | This Unity component rotates GameObjects. RenderWare already orients FX sprites. The plugin samples their submitted world-space vertices after simulation. |
 
-VertexSnapType=1 follows its NDC floor scheme. Original fixed horizontal/vertical
-coefficients 160/120 become half our configured virtual width/height; original
-clip Z/W are retained. A common 0..1 strength and near-eye guard are added.
-Original Unity lighting/fog and distance-based UV weight were NOT ported.
+The default affine path carries both perspective UV and UV multiplied by clip W. After interpolation the latter is divided by interpolated W. The displacement is measured in original texels, smoothly capped, then scaled by Affine. The Unity ambient-alpha tuning variable has no defined equivalent in GTA. The plugin keeps the requested original algorithm.
 
-## keijiro / Retro3D
+## Gouraud color interpolation
 
-Repository: https://github.com/keijiro/Retro3D
-Reviewed commit: 58a1d1f10e8c2eba6fb91664866c5ec901cb4059
-Shader: https://github.com/keijiro/Retro3D/blob/58a1d1f10e8c2eba6fb91664866c5ec901cb4059/Assets/Retro3D/Retro3D%20Unlit.shader
-README permits use of the shader for any purpose.
+The [PS1 GPU](https://psx-spx.consoledev.net/ps1/gpu/misc/) interpolated vertex RGB linearly in screen space. PSXFX multiplies RGB by positive clip W, then normalizes by the interpolated positive weight. A vertex behind the camera cannot contribute a negative color weight. The texture path retains signed W.
 
-Its UV multiplication by clip W followed by fragment division is the classic
-perspective-cancellation technique behind AffineType=1. The same technique was
-already present in our bounded path. v0.16 removed the cap; v0.17 adds a hard
-radial texel cap after the linear blend.
+For GTA's large triangles the shader estimates relative depth variance from interpolated W and W squared. Up to 1/8 variance the configured mix is unchanged. This covers positive depths within a 2:1 ratio. Above that value the mix falls as 1 / (1 + 4 × excess variance). This guard is a GTA adaptation. It uses spare TEXCOORD components and leaves alpha, fog and texture filtering independent.
 
-Retro3D quantizes view-space XYZ before projection. VertexSnapType=2 is NOT that
-exact algorithm: we independently quantize final clip XY before division by W.
-This preserves native skinning, lighting, clip Z/W and avoids guessing bone/MVP
-constant registers. Precision is in clip-space units and apparent displacement
-falls with W. It is an adaptation of the low-precision geometry idea, not a
-faithful simulation of PS1 GTE or a literal Retro3D port.
+## URP-PSX
 
-## GarrettGunnell / Godot-PSX (Acerola)
+The VertexJitter subgraph in URP-PSX/Assets/Subgraphs transforms vertices to view space, multiplies XYZ by the resolution, takes the floor, and divides by the resolution. The default resolution is 64. This adaptation snaps projected XY relative to the optical center at four times the resolution across the viewport height. Both HLSL and legacy paths keep the original Z and W. Changing W close to the eye plane can distort clipped triangles even when projected XY is stable. Seam vertices interpolate the snapped endpoints.
 
-Repository: https://github.com/GarrettGunnell/Godot-PSX
-Reviewed commit: 68c12457303daa1505f8636f00d593aab48a4f29
-Shader: https://github.com/GarrettGunnell/Godot-PSX/blob/68c12457303daa1505f8636f00d593aab48a4f29/Shaders/playstation_one.gdshader
+Assets/Shaders/Dithering.shader provides the signed matrix and alternate patterns. With DitherType 1, DitherMode 0, ColorMode 0, Dither 1 and five bits per channel, each RGB component receives the signed entry before truncation to five bits. The output expands 0..31 into the display range. This happens after the scene has been composited, so the result approximates PS1 output. The original console could dither individual primitives before blending.
 
-Reviewed its normalized-coordinate rounding and W-weighted UV cancellation.
-These overlap the existing screen snap/classic affine techniques; we do not add
-another author-labelled mode with the same mathematics. No source code copied
-or distributed from this repository; it is a research reference only.
+## VNTG
 
-## Our retained and additional modes
+Shaders/ShaderLab/PSXMaster_URP.shader provides the ordered threshold variants and the luminance and independent RGB alternatives. Patterns are prepared when settings change. The per-pixel program selects from four constant rows. Pattern coordinates use the actual low-resolution scene grid. Threshold mode uses a normalized input gain, with 1 as the neutral value. The game retains its own lighting, depth testing, weather and HUD.
 
-VertexSnapType=0: existing nearest screen-pixel rounding with D3D Y convention.
-AffineType=0: existing smooth radial UV displacement cap measured in texels.
-AffineType=2: our selectable homogeneous-weight interpolation, NOT attributed to
-a GitHub author and NOT the dsoft20 radial-distance formula. Let B be the
-perspective UV, A the interpolated (UV*W), H the interpolated W, t the strength:
-
-  UV = ((1-t)*B + t*A) / ((1-t) + t*H)
-
-This is equivalent to interpolating with per-vertex weights (1-t)+t*W and
-normalizing in the fragment shader. At 0 it is perspective-correct; at 1 it is
-classic affine. The middle range depends on depth (and on common scaling of W),
-unlike the linear blend in type 1. Denominator guards are retained.
-
-No changes to third-party shaders' unrelated lighting/fog/material semantics
-are represented as faithful ports. All six selections are implemented in our
-own HLSL/native token adapter and share the same INI parameters across supported
-model classes.
-
-## v0.17 UI references
-
-- https://www.ppsspp.org/docs/psp-hardware/gpu/raster-pipeline/
-  PSP screen XY uses 12.4 fixed point; PSP does have subpixel precision.
-- https://psx-spx.consoledev.net/graphicsprocessingunitgpu/
-  PS1 integer screen vertex coordinates and affine texture interpolation.
-- https://github.com/gta-reversed/gta-reversed/blob/master/source/game_sa/Radar.cpp
-- plugin-sdk/plugin_sa/game_sa/rw/rwplcore.h and rwcore.h:
-  RwGlobals/RwDevice, 28-byte D3D9 Im2D vertex ABI; checked against local EXE wrappers.
-
-The observed stepped map/icon motion does not prove its hardware cause.
-Our independent implementation rounds final Im2D XY to a square grid. It does
-not copy a PSP renderer or lower the refresh rate. No third-party source code
-was copied for this new UI implementation.
-The AffineType=2 formula above is now followed by a hard radial limit of
-strength * AffineMaxTexels in base texture texels. Type 1 uses the same cap;
-type 0 retains the smooth cap.
-
-## v0.18 resolution and dithering
-
-https://psx-spx.consoledev.net/dev/ps1/gpu/misc/
-PS1 4x4 signed offsets, saturate 8-bit RGB then truncate by 8 at 5 bits/channel.
-The plugin applies this to the pre-HUD scene composite, NOT per primitive as
-hardware does. Other bit depths scale the offsets; that is an artistic extension.
-
-https://github.com/gta-reversed/gta-reversed/blob/master/source/app/app_game.cpp
-RenderScene includes camera end/begin cycles; RenderEffects ends in native
-CPostEffects::Render. Verified E9 at 0x53E227 to 0x7046E0 in supported EXE.
-
-https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3ddevice9-stretchrect
-Color-target seed copy; no depth/stencil stretching is attempted. MSAA bypassed.
-
-D3D9 vtable methods: SetRenderTarget 37, SetDepthStencilSurface 39,
-SetViewport 47, SetScissorRect 75; original methods retained. No new third-party
-shader source is copied; the matrix and API behavior inform our implementation.
+Licenses are in THIRD_PARTY_NOTICES.md. No Unity runtime, game executable, original game model or third-party DLL is distributed here.

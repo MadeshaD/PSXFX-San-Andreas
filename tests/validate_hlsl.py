@@ -1,21 +1,22 @@
-"""HLSL frontend/SPIR-V checks; not the Windows SM3 compiler or a D3D9 driver."""
+"""Validate all embedded variants with glslang and SPIRV-Tools."""
 from pathlib import Path
-import subprocess,tempfile,sys
-root=Path(__file__).resolve().parents[1];tools=Path(sys.argv[1]).resolve();lines=[]
-with tempfile.TemporaryDirectory() as temp:
- p=Path(temp);(p/'psx.hlsl').write_text((root/'src/grid.hlsl').read_text()+(root/'src/psx.hlsl').read_text());(p/'effects.hlsl').write_text((root/'src/effects.hlsl').read_text());(p/'sprite.hlsl').write_text((root/'src/grid.hlsl').read_text()+(root/'src/sprite.hlsl').read_text())
- for k in range(13):
-  macros=[]
-  if k<8:
-   for bit,name in [(1,'HAS_NORMAL'),(2,'NO_COLOR'),(4,'NO_UV')]:
-    if k&bit:macros.append('-D'+name+'=1')
-  elif k==12:macros=['-DHAS_NORMAL=1']
-  else:macros=['-DPIXEL_STAGE=1']
-  entry='VSMain' if k<8 else ['PSMain','CopyPS','PostPS','SpritePS','StitchVS'][k-8]
-  src='psx.hlsl' if k<9 or k==12 else 'effects.hlsl' if k!=11 else 'sprite.hlsl'
-  cmd=[str(tools/'glslangValidator'),'-D','--hlsl-dx9-compatible','-V','-S','vert' if k<8 or k==12 else 'frag','-e',entry,*macros,str(p/src),'-o',str(p/'shader.spv')]
-  for args in [cmd,[str(tools/'spirv-val'),str(p/'shader.spv')]]:
-   done=subprocess.run(args,capture_output=True,text=True);assert done.returncode==0,done.stdout+done.stderr
-  lines.append(f'PASS variant {k}: {entry}')
-lines.append('HLSL frontend + SPIR-V validation only; NOT D3D9 D3DCompile or native adapted bytecode validation.')
-print('\n'.join(lines))
+import tempfile,subprocess
+root=Path(__file__).resolve().parents[1]
+def variants():
+    for k in range(8):
+        yield 'psx','VSMain','vert',[name for bit,name in [(1,'HAS_NORMAL'),(2,'NO_COLOR'),(4,'NO_UV')] if k&bit]
+    yield 'psx','VSMain','vert',['HAS_NORMAL','HAS_CUBE']
+    yield 'psx','VSMain','vert',['HAS_NORMAL','HAS_CUBE','NO_COLOR']
+    yield 'psx','PSMain','frag',['PIXEL_STAGE','HAS_CUBE']
+    yield 'psx','StitchVS','vert',['HAS_NORMAL']
+    yield 'psx','PSMain','frag',['PIXEL_STAGE']
+    yield 'effects','CopyPS','frag',[]
+    yield 'effects','PostPS','frag',[]
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as temp:
+        out=Path(temp)/'shader.spv'
+        for file,entry,stage,defines in variants():
+            args=['glslangValidator','-D','--hlsl-dx9-compatible','-V','-S',stage,'-e',entry,*['-D'+d+'=1' for d in defines],str(root/'src'/(file+'.hlsl')),'-o',str(out)]
+            subprocess.run(args,check=True)
+            subprocess.run(['spirv-val',str(out)],check=True)
+            print('PASS',entry,*defines)

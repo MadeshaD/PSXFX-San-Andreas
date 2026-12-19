@@ -1,9 +1,20 @@
+struct Output {
+ float4 pos : POSITION0;
+ float4 color : COLOR0;
+ float3 uvw : TEXCOORD0;
+ float3 viewPos : TEXCOORD1;
+ float3 uvDepth : TEXCOORD2;
+ float4 weightedRGB : TEXCOORD3;
+#ifdef HAS_CUBE
+ float3 reflection : TEXCOORD4;
+#endif
+};
 #ifndef PIXEL_STAGE
-// PSX SA v0.5. Eligible fixed-function geometry, shader model 3.
+// Shader model 3.0. Constants shared by fixed-function meshes and seam inserts.
 row_major float4x4 WVP : register(c0);
 row_major float4x4 World : register(c4);
 row_major float4x4 NormalMatrix : register(c8);
-float4 Grid : register(c12); // width, height, snap amount, PS2 building modulation
+float4 Grid : register(c12); // width, height, snap amount, active light span
 float4 MatDiffuse : register(c13);
 float4 MatAmbient : register(c14);
 float4 MatEmissive : register(c15);
@@ -13,8 +24,15 @@ float4 Directions[8] : register(c18);
 float4 LightColors[8] : register(c26);
 float4 LightAmbient[8] : register(c34);
 row_major float4x4 View : register(c42);
-float4 Fog : register(c46); // enabled, mode, start, end
-float4 Misc : register(c47); // fog density, range fog, snap type, clip precision
+float4 Misc : register(c47); // fog density, range fog, view snap, cube interpolation
+float4 ViewStep : register(c48); // XY projection steps
+float4 ViewShift : register(c49); // off-axis projection offset
+float4 LightPosition[8] : register(c50);
+float4 Falloff[8] : register(c58); // attenuation 0..2, exponent
+float4 Cone[8] : register(c66); // cos(outer), reciprocal cone width
+#ifdef HAS_CUBE
+row_major float4x4 CubeMatrix : register(c74);
+#endif
 struct Input {
  float3 pos : POSITION0;
 #ifndef NO_COLOR
@@ -27,39 +45,26 @@ struct Input {
  float3 normal : NORMAL0;
 #endif
 };
-struct Output {
- float4 pos : POSITION0;
- float4 color : COLOR0;
- float3 uvw : TEXCOORD0;
- float3 viewPos : TEXCOORD1;
- float2 baseUV : TEXCOORD2;
- float3 weightedRGB : TEXCOORD3;
-};
 float4 SelectSource(float mode, float4 material, float4 color) {
  return mode > 0.5 ? color : material;
 }
-// BEGIN_GEOMETRY_POSITION
 float4 GeometryPosition(float4 p,float4 Grid,float4 Misc) {
  // Do not snap points behind or extremely close to the eye plane.
  float snapAmount=Grid.z;
  if (p.w > 0.0009765625 && snapAmount > 0.0) {
-  float2 target;
-  if(Misc.z<0.5) {
-  float2 s = (p.xy / p.w * float2(0.5,-0.5) + 0.5) * Grid.xy;
-  float2 snapped = floor(s + 0.5);
-  target = ((snapped / Grid.xy - 0.5) * float2(2,-2)) * p.w;
-  } else if(Misc.z<1.5) {
-   float2 resolution=Grid.xy*0.5;
-   target=floor(p.xy/p.w*resolution)/resolution*p.w;
-  } else {
-   target=floor(p.xy*Misc.w)/Misc.w;
+  if(Misc.z>.5){
+   // Keep Z/W intact through near-plane clipping, even on long road triangles.
+   float2 cell = (p.xy/p.w-ViewShift.xy)/ViewStep.xy;
+   p.xy -= frac(cell)*ViewStep.xy*(snapAmount*p.w);
+  }else{
+   float2 s=(p.xy/p.w*float2(.5,-.5)+.5)*Grid.xy;
+   float2 target=((floor(s+.5)/Grid.xy-.5)*float2(2,-2))*p.w;
+   p.xy=lerp(p.xy,target,snapAmount);
   }
-  p.xy=lerp(p.xy,target,snapAmount);
  }
  return p;
 }
-// END_GEOMETRY_POSITION
-Output VSMain(Input i) {
+Output ShadeVertex(Input i,float4 p) {
  Output o;
 #ifdef NO_COLOR
  float4 inputColor=float4(1,1,1,1);
@@ -71,12 +76,8 @@ Output VSMain(Input i) {
 #else
  float2 inputUV=i.uv;
 #endif
- float4 p = mul(float4(i.pos,1), WVP);
- p=GeometryPosition(p,Grid,Misc);
- o.pos = p; // z and w remain unchanged: keep D3D clipping/depth.
- // Carry both interpolants; blend in the pixel shader, not through clip.w.
- o.uvw = float3(inputUV * p.w, p.w);
- o.baseUV = inputUV;
+ float4 wp = mul(float4(i.pos,1),World);
+ o.pos = p;
  o.color = inputColor;
  if (Sources.w > 0.5) {
   float4 diffuse = SelectSource(Sources.x,MatDiffuse,inputColor);
@@ -86,53 +87,60 @@ Output VSMain(Input i) {
 #ifdef HAS_NORMAL
   float3 n = mul(float4(i.normal,0),NormalMatrix).xyz;
   n /= max(length(n),0.000001);
-  [unroll] for (int j=0;j<8;j++) {
-   color += ambient*LightAmbient[j].rgb;
-   color += diffuse.rgb*LightColors[j].rgb*saturate(dot(n,-Directions[j].xyz));
-  }
 #else
-  [unroll] for (int j=0;j<8;j++) color += ambient*LightAmbient[j].rgb;
+  float3 n=0;
 #endif
+  [loop] for(int j=0;j<(int)Grid.w;j++){
+   float3 L=-Directions[j].xyz;
+   float atten=1;
+   if(LightAmbient[j].w>.5){
+    float3 offset=LightPosition[j].xyz-wp.xyz;
+    float dist=length(offset);
+    L=offset/max(dist,1e-6);
+    float denom=dot(Falloff[j].xyz,float3(1,dist,dist*dist));
+    atten=dist<=Directions[j].w ? rcp(max(denom,1e-6)) : 0;
+    if(LightAmbient[j].w>1.5){
+     float f=saturate((dot(-L,Directions[j].xyz)-Cone[j].x)*Cone[j].y);
+     atten*=f>0 ? pow(f,Falloff[j].w) : 0;
+    }
+   }
+   color+=atten*(ambient*LightAmbient[j].rgb+diffuse.rgb*LightColors[j].rgb*saturate(dot(n,L)));
+  }
   o.color = float4(saturate(color),diffuse.a);
  }
- o.weightedRGB = saturate(o.color.rgb) * p.w;
- float4 wp = mul(float4(i.pos,1),World);
+ float w=p.w;
+ // Signed W is still required for the existing affine UV path.
+ o.uvw=float3(inputUV*w,w);
+ o.uvDepth=float3(inputUV,w*w);
+ float positive=max(w,0.0);
+ o.weightedRGB=float4(saturate(o.color.rgb)*positive,positive);
  o.viewPos = mul(wp,View).xyz;
+#ifdef HAS_CUBE
+ float3 viewNormal=mul(mul(float4(i.normal,0),NormalMatrix),View).xyz;
+ viewNormal/=max(length(viewNormal),1e-6);
+ float3 incident=o.viewPos/max(length(o.viewPos),1e-6);
+ float3 reflected=reflect(incident,viewNormal);
+ o.reflection=mul(float4(reflected,1),CubeMatrix).xyz*lerp(1,p.w,Misc.w);
+#endif
  return o;
 }
-// Inputs are endpoints from each actual mesh, transformed using its own world
-// matrix. Interpolate AFTER snapping the endpoints, including clip Z and W.
-// BEGIN_STITCH_POSITION
-float4 BridgePosition(float4 a,float4 b,float t,float4 grid,float4 misc){
- return lerp(GeometryPosition(a,grid,misc),GeometryPosition(b,grid,misc),t);
+Output VSMain(Input i) {
+ return ShadeVertex(i,GeometryPosition(mul(float4(i.pos,1),WVP),Grid,Misc));
 }
-float4 FaceBridgePosition(float4 a,float4 b,float4 c,float2 weight,float4 grid,float4 misc){
- return BridgePosition(a,b,weight.x,grid,misc)+weight.y*(GeometryPosition(c,grid,misc)-GeometryPosition(a,grid,misc));
-}
-// END_STITCH_POSITION
+// Snap each endpoint once, then interpolate the bridge in clip space.
 Output StitchVS(Input i,float4 a:TEXCOORD3,float4 b:TEXCOORD4,float2 t:TEXCOORD5,float4 c:TEXCOORD6){
- Output o=VSMain(i);
- o.pos=FaceBridgePosition(a,b,c,t,Grid,Misc);
- o.uvw=float3(o.baseUV*o.pos.w,o.pos.w);
- o.weightedRGB=saturate(o.color.rgb)*o.pos.w;
- return o;
+ float4 origin=GeometryPosition(a,Grid,Misc);
+ float4 ab=GeometryPosition(b,Grid,Misc)-origin;
+ float4 ac=GeometryPosition(c,Grid,Misc)-origin;
+ return ShadeVertex(i,origin+ab*t.x+ac*t.y);
 }
 #else
-struct Output {
- float4 pos : POSITION0;
- float4 color : COLOR0;
- float3 uvw : TEXCOORD0;
- float3 viewPos : TEXCOORD1;
- float2 baseUV : TEXCOORD2;
- float3 weightedRGB : TEXCOORD3;
-};
 // Pixel constants occupy a different register bank from vertex constants.
 float4 FogColor : register(c0);
 float4 PSFog : register(c1); // enabled, mode, start, end
 float4 PSMisc : register(c2); // density, range fog
-float4 TextureGrid : register(c4); // block size, color-only, affine type, RGB brightness
+float4 TextureGrid : register(c4); // reduced width, color-only, reduced height, brightness
 float4 AffineControl : register(c3); // strength, max displacement in base texels, width, height
-// BEGIN_BOUNDED_UV: also executed by the regression test harness.
 float2 BoundedUV(float2 baseUV, float3 affineUVW, float4 control) {
  float amount = saturate(control.x);
  if (amount <= 0.0 || control.y <= 0.0 || affineUVW.z <= 0.0001) return baseUV;
@@ -142,52 +150,48 @@ float2 BoundedUV(float2 baseUV, float3 affineUVW, float4 control) {
  delta /= 1.0 + length(delta) / control.y;
  return baseUV + amount * delta / size;
 }
-// END_BOUNDED_UV
-// BEGIN_GEOMETRY_UV
-// Smooth cap (0), classic affine with hard cap (1), homogeneous blend with hard cap (2).
-float2 GeometryUV(float2 baseUV,float3 uvw,float4 control,float kind) {
- if(kind<0.5)return BoundedUV(baseUV,uvw,control);
- float amount=saturate(control.x);
- if(amount<=0.0||control.y<=0.0||uvw.z<=0.0001)return baseUV;
- float2 target;
- if(kind<1.5)target=lerp(baseUV,uvw.xy/uvw.z,amount);
- else target=lerp(baseUV,uvw.xy,amount)/max(lerp(1.0,uvw.z,amount),0.0001);
- float2 size=max(control.zw,float2(1.0,1.0));
- float2 delta=(target-baseUV)*size;
- float limit=amount*control.y;
- delta*=min(1.0,limit/max(length(delta),0.000001));
- return baseUV+delta/size;
-}
-// END_GEOMETRY_UV
-// BEGIN_PRECISION
 float2 PrecisionUV(float2 uv,float2 steps){
  if(steps.x<1.0)return uv;
  return (floor(uv*steps)+0.5)/steps;
 }
-float3 VertexRGB(float3 base,float3 weighted,float w,float strength){
+float3 VertexRGB(float3 base,float4 weighted,float w,float secondMoment,float strength){
  if(strength<=0.0||w<=0.0001)return base;
- return lerp(base,saturate(weighted/w),strength);
+ // Interpolated W^2 / mean(W)^2 - 1 is the relative depth variance.
+ // Keep full screen-linear shading through 2:1 depth, then ease back
+ // towards the game's lighting on long or near-plane-crossing faces.
+ float meanSq=w*w;
+ float excess=max(secondMoment-1.125*meanSq,0.0);
+ float blend=strength*meanSq/(meanSq+4.0*excess);
+ return lerp(base,weighted.rgb/max(weighted.a,0.0001),blend);
 }
-// END_PRECISION
 sampler2D BaseTexture : register(s0);
-float4 PSMain(Output i,float2 raster:VPOS) : COLOR0 {
+#ifdef HAS_CUBE
+samplerCUBE Environment : register(s1);
+#endif
+float4 PSMain(Output i) : COLOR0 {
  if(TextureGrid.w<0)return float4(1,0,1,1); // diagnostic color for bridge draws only
- float2 uv = GeometryUV(i.baseUV, i.uvw, AffineControl,TextureGrid.z);
- float2 sampled=uv;
- if(TextureGrid.x>1.0){
-  float2 base=GridPerspectiveUV(i.baseUV,1.0/max(i.uvw.z,0.000001),raster,TextureGrid.x);
-  float2 affineUV=GridUV(i.uvw.xy/max(i.uvw.z,0.000001),raster,TextureGrid.x);
-  // Retain the interpolated W weight for the homogeneous blend.
-  sampled=GeometryUV(base,float3(affineUV*i.uvw.z,i.uvw.z),AffineControl,TextureGrid.z);
- }
- // Quantize the final sample coordinates, keeping original gradients for mip selection.
- sampled = PrecisionUV(sampled, float2(PSMisc.z,FogColor.a));
+ float2 uv=BoundedUV(i.uvDepth.xy,i.uvw,AffineControl);
+ float2 sampled=PrecisionUV(uv,float2(PSMisc.z,FogColor.a));
  float4 c = i.color;
- c.rgb=VertexRGB(c.rgb,i.weightedRGB,i.uvw.z,PSMisc.w);
- if(TextureGrid.y<0.5)c*=tex2Dgrad(BaseTexture,sampled,ddx(uv),ddy(uv));
+ c.rgb=VertexRGB(c.rgb,i.weightedRGB,i.uvw.z,i.uvDepth.z,PSMisc.w);
+ // Match the exact point-sampled centers of a downscaled source, even
+ // when the original would not have fit into a copy cache.
+ float2 dx=ddx(uv),dy=ddy(uv);
+ if(TextureGrid.y<.5){
+  if(TextureGrid.x>.5){
+   sampled=PrecisionUV(sampled,TextureGrid.xz);
+   c*=tex2Dlod(BaseTexture,float4(sampled,0,0));
+  }else c*=tex2Dgrad(BaseTexture,sampled,dx,dy);
+ }
+#ifdef HAS_CUBE
+ float3 reflection=texCUBE(Environment,i.reflection).rgb;
+ c.rgb=TextureGrid.y<-.5?c.rgb+reflection:c.rgb*reflection;
+#endif
  c.rgb=saturate(c.rgb*TextureGrid.w);
  if(PSFog.x > 0.5) {
   float z = PSMisc.y > 0.5 ? length(i.viewPos) : abs(i.viewPos.z);
+  // Cut at the active weather range, without zeroing projected W.
+  if(PSFog.x>1.5)clip(PSFog.w-z);
   float f = 1;
   if (PSFog.y < 1.5) f = exp(-PSMisc.x*z); // D3DFOG_EXP=1
   else if (PSFog.y < 2.5) f = exp(-pow(PSMisc.x*z,2));

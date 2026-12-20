@@ -17,7 +17,7 @@
 By default, F7 toggles the effects, and F8 reloads the INI while the game is running.
 
 ## Compatibility
-The plugin is incompatible with SkyGfx. If you have the latest version of WidescreenFix installed, disable SMAA in its INI by setting `SMAA = 0`.
+If you have the latest version of WidescreenFix installed, disable SMAA in its INI by setting `SMAA = 0`.
 
 ## Note
 This plugin was made entirely with AI.

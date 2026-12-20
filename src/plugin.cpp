@@ -42,6 +42,7 @@ static bool Write(void* dst, const void* src, size_t size) {
 #include "materials.hpp"
 #include "native_reassemble.hpp"
 #include "native_geometry.hpp"
+#include "material_pass.hpp"
 static bool SeamsEnabled() {
     return seamFill && stitchVS && SnapAmount() > 0;
 }

@@ -106,6 +106,7 @@ static void ClearResources() {
     stitching::clear();
     ClearLowResolution();
     ClearNative();
+    ClearMaterials();
     ClearLayouts();
     copies::clear();
     particleFrames.clear();

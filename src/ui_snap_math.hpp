@@ -5,6 +5,19 @@
 #include <cstdint>
 #include <cstring>
 namespace psx_ui {
+// RwGlobals.curCamera -> RwCamera.frameBuffer -> RwRaster.cType (SA x86).
+// ShadowCamera builds a persistent mask with one Im2D line per texel row.
+inline bool cameraTexture(const unsigned char* globals) {
+    if (!globals)
+        return false;
+    const unsigned char* camera;
+    std::memcpy(&camera, globals, sizeof camera);
+    if (!camera)
+        return false;
+    const unsigned char* raster;
+    std::memcpy(&raster, camera + 0x60, sizeof raster);
+    return raster && (raster[0x20] & 7) == 5;
+}
 struct Vertex {
     float x, y, z, rhw;
     std::uint32_t color;

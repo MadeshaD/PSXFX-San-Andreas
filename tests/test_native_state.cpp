@@ -49,7 +49,7 @@ struct IDirect3DVertexShader9 : Ref {
         return 0;
     }
 };
-struct IDirect3DPixelShader9 : Ref {};
+struct IDirect3DPixelShader9 : IDirect3DVertexShader9 {};
 struct D3DCAPS9 {
     struct {
         int NumTemps = 32, DynamicFlowControlDepth = 24;
@@ -103,7 +103,7 @@ struct IDirect3DDevice9 {
     }
     HRESULT CreateVertexShader(const DWORD* code, IDirect3DVertexShader9** p) {
         creates++;
-        if (rejectAll || (rejectSM3 && code[0] == 0xfffe0300u)) {
+        if ((rejectLegacy && code[0] != 0xfffe0300u) || rejectAll || (rejectSM3 && code[0] == 0xfffe0300u)) {
             *p = nullptr;
             return -1;
         }
@@ -119,20 +119,31 @@ struct IDirect3DDevice9 {
         states[s] = v;
         return 0;
     }
+    IDirect3DPixelShader9 adaptedPS;
+    bool rejectBind = false, rejectLegacy = false;
+    HRESULT CreatePixelShader(const DWORD* code, IDirect3DPixelShader9** out) {
+        if (rejectLegacy && code[0] != 0xffff0300u)
+            return -1;
+        *out = &adaptedPS;
+        adaptedPS.AddRef();
+        return 0;
+    }
     HRESULT SetPixelShader(IDirect3DPixelShader9* p) {
+        if (rejectBind && p == &adaptedPS)
+            return -1;
         ps = p;
         return 0;
     }
-    HRESULT GetPixelShaderConstantF(UINT, float* p, UINT) {
-        memcpy(p, constants, sizeof(constants));
+    HRESULT GetPixelShaderConstantF(UINT, float* p, UINT n) {
+        memcpy(p, constants, n * 4 * sizeof(float));
         return 0;
     }
-    HRESULT SetPixelShaderConstantF(UINT, const float* p, UINT) {
+    HRESULT SetPixelShaderConstantF(UINT, const float* p, UINT n) {
         if (failUpload) {
             failUpload = false;
             return -1;
         }
-        memcpy(constants, p, sizeof(constants));
+        memcpy(constants, p, n * 4 * sizeof(float));
         return 0;
     }
 };
@@ -159,6 +170,7 @@ bool fogCutout = false, distanceFog = true, radialFog = false;
 float fogStart = 60, fogEnd = 260;
 unsigned frame = 42;
 IDirect3DPixelShader9 gridShader;
+bool logging = true;
 bool viewSnap = false;
 int viewResolution = 64;
 #include "../src/texture_size.hpp"
@@ -185,7 +197,8 @@ float FloatState(DWORD v) {
 }
 void Log(const char*, ...) {
 }
-static IDirect3DVertexShader9* NativeReassemble(IDirect3DDevice9*, const std::vector<uint32_t>&) {
+template <class T = IDirect3DVertexShader9>
+static T* NativeReassemble(IDirect3DDevice9*, const std::vector<uint32_t>&) {
     return nullptr;
 }
 static float SnapAmount() {
@@ -193,6 +206,58 @@ static float SnapAmount() {
 }
 #include "../src/materials.hpp"
 #include "../src/native_geometry.hpp"
+#include "../src/material_pass.hpp"
+static void materialTest(IDirect3DVertexShader9& vs) {
+    using namespace native_shader;
+    IDirect3DDevice9 d;
+    IDirect3DPixelShader9 ps;
+    ps.code = {0xffff0201};
+    Emit(ps.code, 31, {0x80000000, D(3, 0, 3)});
+    Emit(ps.code, 1, {D(0, 0, 3), S(3, 0)});
+    Emit(ps.code, 1, {D(8, 0), R(0)});
+    ps.code.push_back(65535);
+    d.ps = &ps;
+    d.vs = &vs;
+    d.constants[0] = 29;
+    d.grid[0] = 37;
+    for (int k = 0; k < 6; k++) {
+        d.failUpload = k == 1;
+        d.rejectBind = k == 2;
+        mode = k == 3 ? 1 : k == 4 ? 2 : 0;
+        viewSnap = k == 5;
+        ps.AddRef();
+        {
+            material_pass::Pass pass{&d, &ps};
+            pass.apply(TextureOverride{});
+            auto draw = [&]() { return 0; };
+            assert(pass.submit(draw) == 0);
+            bool ok = k != 1 && k != 2;
+            assert((d.vs == &d.adapted) == ok);
+            assert((d.ps == &d.adaptedPS) == (ok && mode != 1));
+            if (!ok)
+                assert(d.constants[0] == 29 && d.grid[0] == 37);
+        }
+        assert(d.vs == &vs && d.ps == &ps && d.constants[0] == 29 && d.grid[0] == 37);
+    }
+    assert(material_pass::counts.failed == 2 && material_pass::counts.snap == 3 &&
+           material_pass::counts.affine == 3);
+    material_pass::report();
+    assert(d.creates == 3);
+    ClearMaterials();
+    d.rejectLegacy = true;
+    for (int i = 0; i < 2; ++i) {
+        ps.AddRef();
+        material_pass::Pass pass{&d, &ps};
+        pass.apply(TextureOverride{});
+        assert(d.vs == &d.adapted && d.ps == &d.adaptedPS);
+        assert(d.creates == 4);
+    }
+    assert(d.vs == &vs && d.ps == &ps);
+    ClearMaterials();
+    assert(ps.refs == 1 && vs.refs == 1 && !d.adapted.refs && d.adaptedPS.refs == 1);
+    viewSnap = false;
+    puts("PASS material cache, both grids, independent controls and rollback");
+}
 int main() {
     using namespace native_shader;
     IDirect3DVertexShader9 original;
@@ -204,6 +269,7 @@ int main() {
     Emit(original.code, 1, {D(5, 0), S(1, 4)});
     Emit(original.code, 1, {D(6, 0, 3), S(1, 5)});
     original.code.push_back(65535);
+    materialTest(original);
     IDirect3DDevice9 d;
     d.vs = &original;
     d.states[D3DRS_FOGENABLE] = 1;

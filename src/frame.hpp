@@ -20,6 +20,7 @@ static void Poll() {
     if (now - lastReport > 10000) {
         lastReport = now;
         seam_profile::report();
+        material_pass::report();
     }
 }
 static sites::Stage nextScene = nullptr, nextEffects = nullptr, nextHud = nullptr;

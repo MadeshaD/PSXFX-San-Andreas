@@ -11,14 +11,14 @@ template <class Draw> static HRESULT Dispatch(IDirect3DDevice9* d, Draw draw, Me
         return draw();
     }
     if (!inScene && !buildingDepth) {
-        if (hudPoint && (inRadar || VertexLayout(d).transformed)) {
+        if (hudPoint && !DrawingCameraTexture() && (inRadar || VertexLayout(d).transformed)) {
             TextureOverride hud(d, false);
             hud.apply(false, true, true);
             return draw();
         }
         return draw();
     }
-    const bool geometry = pixel && (extendGeometry || buildingDepth) && GeometryWanted();
+    const bool geometry = (extendGeometry || buildingDepth) && GeometryWanted();
     const bool filter = point || (textureMode && textureSize);
     if (!geometry && !distanceFog && !filter && !effectsPoint)
         return draw();
@@ -41,22 +41,47 @@ template <class Draw> static HRESULT Dispatch(IDirect3DDevice9* d, Draw draw, Me
     IDirect3DPixelShader9* ps = nullptr;
     if (FAILED(d->GetPixelShader(&ps)))
         return draw();
-    const bool custom = ps != nullptr;
-    Release(ps);
-    if ((custom || !geometry) && !filter) {
-        DistanceFogState fog(d, distanceFog && !custom);
+    if (ps) {
+        material_pass::Pass pass{d, ps};
+        const bool adapt = geometry && nativeGeometry && extendGeometry && !DrawingCameraTexture();
+        if (logging) {
+            ++material_pass::counts.custom;
+            material_pass::counts.excluded += !adapt;
+        }
+        if (!adapt && !filter)
+            return draw();
+        TextureOverride texture(d, true);
+        texture.apply(false, point);
+        if (adapt) {
+            pass.apply(texture);
+            return pass.submit(draw);
+        }
+        return draw();
+    }
+    if (!geometry && !filter) {
+        DistanceFogState fog(d, distanceFog);
         return draw();
     }
     TextureOverride texture(d, true);
-    if (!custom && geometry) {
+    if (geometry) {
         IDirect3DVertexShader9* vs = nullptr;
         if (SUCCEEDED(d->GetVertexShader(&vs))) {
             if (vs) {
-                NativeGeometryState native(d, vs);
-                if (native.Prepare(texture)) {
-                    DistanceFogState fog(d, native.positionOnly && distanceFog);
-                    texture.apply(!native.positionOnly, point);
-                    return draw();
+                {
+                    NativeGeometryState native(d, vs);
+                    if (pixel && native.Prepare(texture)) {
+                        DistanceFogState fog(d, native.positionOnly && distanceFog);
+                        texture.apply(!native.positionOnly, point);
+                        return draw();
+                    }
+                }
+                if (nativeGeometry && extendGeometry && nativeSnapFallback && SnapAmount() > 0 &&
+                    !DrawingCameraTexture()) {
+                    material_pass::Pass pass{d, nullptr};
+                    texture.apply(false, point);
+                    pass.apply(texture);
+                    DistanceFogState fog(d, distanceFog);
+                    return pass.submit(draw);
                 }
             } else {
                 Saved state(d);
@@ -72,7 +97,7 @@ template <class Draw> static HRESULT Dispatch(IDirect3DDevice9* d, Draw draw, Me
             }
         }
     }
-    DistanceFogState fog(d, distanceFog && !custom);
+    DistanceFogState fog(d, distanceFog);
     texture.apply(false, point);
     return draw();
 }

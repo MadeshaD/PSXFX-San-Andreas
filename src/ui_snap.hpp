@@ -11,14 +11,19 @@ static UILine uiOriginalLine = nullptr;
 static UITriangle uiOriginalTriangle = nullptr;
 static psx_ui::Copier uiCopier;
 static BYTE* uiBinding = nullptr;
+static bool DrawingCameraTexture() {
+    return psx_ui::cameraTexture(*reinterpret_cast<BYTE**>(0xC97B24));
+}
 template <class Draw> static int UIDraw(UIVertex* vertices, int count, Draw draw) {
-    if (sceneThread != GetCurrentThreadId() || uiCopier.busy)
+    if (sceneThread != GetCurrentThreadId() || uiCopier.busy || DrawingCameraTexture())
         return draw(vertices);
     float sx = 1, sy = 1;
     if (LowScale(sx, sy))
         return uiCopier.DrawScaled(vertices, count, sx, sy, draw);
-    // Scene is not called while paused. Permit toggle/reload on the pause map too.
-    if (!lowActive && !inScene && !inEffects && !buildingDepth && !internalDraw) {
+    if (inScene || inEffects || buildingDepth || internalDraw)
+        return draw(vertices);
+    // Allow F6 and F7 on the pause map, where Scene is not called.
+    if (!lowActive) {
         static DWORD lastUIPoll = 0;
         DWORD now = GetTickCount();
         if (now - lastUIPoll >= 30) {
@@ -26,8 +31,7 @@ template <class Draw> static int UIDraw(UIVertex* vertices, int count, Draw draw
             Poll();
         }
     }
-    bool world = inScene || inEffects || buildingDepth || internalDraw;
-    if (!enabled || failed || !uiSnap || world)
+    if (!enabled || failed || !uiSnap)
         return draw(vertices);
     // RsGlobal.maximumHeight. No per-draw D3D readback or allocation.
     int h = *(const int*)0xC17048;

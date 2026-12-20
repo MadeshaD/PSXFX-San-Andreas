@@ -1,4 +1,6 @@
-static IDirect3DVertexShader9* NativeReassemble(IDirect3DDevice9* d, const std::vector<uint32_t>& tokens) {
+#include <type_traits>
+template <class T = IDirect3DVertexShader9>
+static T* NativeReassemble(IDirect3DDevice9* d, const std::vector<uint32_t>& tokens) {
     HMODULE module = SystemCompiler();
     if (!module)
         return nullptr;
@@ -10,7 +12,7 @@ static IDirect3DVertexShader9* NativeReassemble(IDirect3DDevice9* d, const std::
     memcpy(&disassemble, &dp, sizeof(dp));
     memcpy(&assemble, &ap, sizeof(ap));
     ID3DBlob *text = nullptr, *code = nullptr, *error = nullptr;
-    IDirect3DVertexShader9* shader = nullptr;
+    T* shader = nullptr;
     if (disassemble && assemble &&
         SUCCEEDED(disassemble(tokens.data(), tokens.size() * 4, 0, nullptr, &text)) && text) {
         size_t n = text->GetBufferSize();
@@ -18,8 +20,16 @@ static IDirect3DVertexShader9* NativeReassemble(IDirect3DDevice9* d, const std::
         while (n && !p[n - 1])
             --n;
         HRESULT hr = assemble(p, n, "PSXFX.SA_native", nullptr, nullptr, 0, &code, &error);
-        if (SUCCEEDED(hr) && code)
-            d->CreateVertexShader(static_cast<const DWORD*>(code->GetBufferPointer()), &shader);
+        if (SUCCEEDED(hr) && code) {
+            auto* data = static_cast<const DWORD*>(code->GetBufferPointer());
+            if constexpr (std::is_same_v<T, IDirect3DVertexShader9>)
+                hr = d->CreateVertexShader(data, &shader);
+            else
+                hr = d->CreatePixelShader(data, &shader);
+        }
+        if (FAILED(hr))
+            Log("Material reassembly %08x: %.320s", unsigned(hr),
+                error ? static_cast<const char*>(error->GetBufferPointer()) : "creation failed");
     }
     if (error)
         error->Release();

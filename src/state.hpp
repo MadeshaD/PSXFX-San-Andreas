@@ -47,6 +47,7 @@ static int viewResolution = 64;
 
 static float vehicleBrightness = 2.15f;
 static void ClearNative();
+static void ClearMaterials();
 
 static bool postEnabled = true, extendGeometry = true, inScene = false, internalDraw = false;
 static DWORD sceneThread = 0;

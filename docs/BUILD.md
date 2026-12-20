@@ -1,4 +1,4 @@
-# Building and validating 0.41
+# Building and validating 0.44
 
 Run commands in the directory containing PSXFX.SA.ini. MinGW-w64 with the 32-bit Windows target and Python 3 are sufficient for the release build. Set CXX to i686-w64-mingw32-g++-posix when the distribution requires an explicit compiler variant.
 
@@ -16,8 +16,12 @@ The alternative build_msvc.cmd expects an x86 Native Tools command prompt and Py
 - settings and state hold configuration and renderer state. low_resolution, effects, dither and palette manage the scene and postprocessing.
 - fixed_geometry, native_geometry, native_shader, materials, reflection and view_grid handle compatible mesh passes. texture_size, texture_override and texture_cache handle sampler state and texture residency.
 - particle_render intercepts two triangle pairs. particle_frames holds local centers and restores their world position using the current system matrix.
-- ui_snap applies a single screen grid to RenderWare Im2D. For the clipped radar fan it reconstructs the tile corners and adjusts the UV mapping without writing to radar globals.
+- ui_snap applies a single screen grid to on-screen RenderWare Im2D. Camera textures bypass UI snapping and HUD filtering, including the 64-row real-time shadow gradient. For the clipped radar fan it reconstructs the tile corners and adjusts the UV mapping without writing to radar globals.
 - world_stitch, face_tree, contact_cache, pair_scan and the seam helpers process static contacts. The contact budget and queue traversal limit cap per-frame search work.
+
+- material_shader adapts compatible straight-line SM2/3 material pairs. material_pass caches variants by original shader and active operations. VS c254–255 hold grid parameters and PS c31 controls bounded UV displacement. Tests cover register conflicts, shader state rollback and the UV formula. Actual driver validation requires a Windows D3D9 session.
+
+SM2 vertex outputs use implicit registers. Failed material creation retries through the system assembler. If either legacy stage is unavailable the converter attempts a linked SM3 pair with explicit semantics. The cache keeps failures as well as successful variants until resource cleanup. With Logging=1, Material draws reports successful draws using each effect every ten seconds. These counts can overlap.
 
 ## Checks
 

@@ -1,6 +1,6 @@
 // Execute generated SM3 tokens in an independent scalar test interpreter.
 // This is not a D3D9 shader validator or GPU/animation runtime test.
-#include "../src/native_shader.hpp"
+#include "../src/material_shader.hpp"
 #include <array>
 #include <cmath>
 #include <cassert>
@@ -45,7 +45,7 @@ struct VM {
         return q;
     }
     void run(const std::vector<U>& code) {
-        assert(code.at(0) == 0xfffe0300u);
+        assert(code.at(0) == 0xfffe0300u || code.at(0) == 0xffff0300u);
         bool active = true;
         for (size_t i = 1; i < code.size();) {
             U token = code.at(i++);
@@ -156,7 +156,7 @@ struct VM {
                 target = &r.at(index);
             else if (type == 3)
                 target = &a;
-            else if (type == 6)
+            else if (type == 6 || type == 8)
                 target = &o.at(index);
             else
                 assert(false);
@@ -235,7 +235,83 @@ std::vector<U> LegacyForVM(std::vector<U> code) {
     }
     return code;
 }
+static void checkMaterial() {
+    using namespace material_shader;
+    Code v{0xfffe0300};
+    Emit(v, 31, {0x80000000, D(6, 1)});
+    Emit(v, 31, {0x80000005, D(6, 3, 3)});
+    Emit(v, 1, {D(6, 1), S(1, 0)});
+    Emit(v, 1, {D(6, 3, 3), S(1, 1)});
+    v.push_back(65535);
+    Code p{0xffff0300};
+    Emit(p, 31, {0x80000005, D(1, 2, 3)});
+    Emit(p, 1, {D(8, 0, 3), S(1, 2)});
+    p.push_back(65535);
+    auto av = adapt(v, true, true, true), ap = adapt(p, false, false, true);
+    assert(!av.empty() && !ap.empty());
+    VM vs;
+    vs.c[254] = {160, -120, 160.5, 120.5};
+    vs.c[255] = {.85 / 160, -.85 / 120, .5, 1. / 1024};
+    vs.v[0] = {.23, .42, 1.3, 4};
+    vs.v[1] = {.25, .75, 0, 0};
+    vs.run(av);
+    assert(fabs(vs.o[1][0] - (.23 + .85 * (round(.23 * 40) / 40 - .23))) < 1e-8);
+    assert(vs.o[1][2] == 1.3 && vs.o[1][3] == 4);
+    assert(vs.o[9][0] == 1 && vs.o[9][1] == 3 && vs.o[9][2] == 4);
+    for (double delta : {0., .01, .5, -.5}) {
+        VM ps;
+        ps.v[2] = {.25, .75, 0, 0};
+        ps.v[9] = {1 + 4 * delta, 3 - 4 * delta, 4, 0};
+        ps.c[31] = {32, 16, .75, 1};
+        ps.run(ap);
+        double move = .75 * delta / (1 + std::hypot(32 * delta, 16 * delta));
+        assert(fabs(ps.o[0][0] - .25 - move) < 1e-8 && fabs(ps.o[0][1] - .75 + move) < 1e-8);
+    }
+    p[2] = D(1, 9, 3);
+    assert(adapt(p, false, false, true).empty());
+    v.pop_back();
+    Emit(v, 1, {D(0, 8), R(1)});
+    v.push_back(65535);
+    assert(adapt(v, true, true, false).empty());
+    puts("PASS paired shader projection, signed UV displacement, register conflicts");
+}
+static void legacyPair() {
+    using namespace material_shader;
+    for (U ver : {0x200u, 0x201u}) {
+        Code v{0xfffe0000u | ver}, p{0xffff0000u | ver};
+        Emit(v, 31, {0x80000000, D(1, 0)});
+        Emit(v, 31, {0x80000005, D(1, 1)});
+        Emit(v, 1, {D(4, 0), S(1, 0)});
+        Emit(v, 1, {D(6, 0, 3), S(1, 1)});
+        v.push_back(65535);
+        Emit(p, 31, {0x80000000, D(3, 0, 3)});
+        Emit(p, 1, {D(8, 0, 3), S(3, 0)});
+        p.push_back(65535);
+        auto vs = adapt(v, true, true, true), ps = adapt(p, false, false, true);
+        assert(!vs.empty() && !ps.empty());
+        for (size_t i = 1; i < vs.size() - 1; i += 1 + ((vs[i] >> 24) & 15))
+            if ((vs[i] & 65535) == 31)
+                assert(Type(vs[i + 2]) == 1);
+        VM a, b;
+        a.c[254] = {160, -120, 160.5, 120.5};
+        a.c[255] = {.85 / 160, -.85 / 120, .5, 1. / 1024};
+        a.v[0] = {.23, .42, 1.3, 4};
+        a.v[1] = {.25, .75, 0, 0};
+        a.run(link3(vs, true));
+        assert(fabs(a.o[0][0] - (.23 + .85 * (round(.23 * 40) / 40 - .23))) < 1e-8);
+        assert(a.o[10][0] == 1 && a.o[10][1] == 3 && a.o[10][2] == 4);
+        b.v[0] = a.o[3];
+        b.v[7] = a.o[10];
+        b.v[7][0] += .4;
+        b.c[31] = {32, 16, .75, 1};
+        b.run(link3(ps, false));
+        assert(fabs(b.o[0][0] - (.25 + .075 / 4.2)) < 1e-8);
+    }
+    puts("PASS SM2 input declarations and linked SM3 vertex/pixel execution");
+}
 int main() {
+    legacyPair();
+    checkMaterial();
     std::mt19937 rng(31);
     std::uniform_real_distribution<double> d(-2, 2), positive(.1, 1);
     unsigned tested = 0;

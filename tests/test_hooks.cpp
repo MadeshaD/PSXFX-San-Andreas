@@ -27,14 +27,14 @@ static void* GetModuleHandleW(void*) {
     return (void*)0x400000;
 }
 static void* self = (void*)0x21300000;
-bool VirtualQuery(void* p, MEMORY_BASIC_INFORMATION* m, size_t) {
+size_t VirtualQuery(void* p, MEMORY_BASIC_INFORMATION* m, size_t) {
     if (uintptr_t(p) >= 0x400000 && uintptr_t(p) < 0xd00000)
         *m = {(void*)0x400000, (void*)0x400000, 0x900000, MEM_COMMIT, PAGE_EXECUTE_READ};
     else if (uintptr_t(p) == 0x20000000)
         *m = {p, p, 4096, MEM_COMMIT, PAGE_EXECUTE_READ};
     else
         return false;
-    return true;
+    return sizeof(*m);
 }
 void Log(const char*, ...) {
 }
@@ -44,6 +44,64 @@ bool Write(void* p, const void* v, size_t n) {
 }
 #include "../src/hook_sites.hpp"
 #include "../src/aa_compat.hpp"
+static bool enabled = true, uiSnap = true, failed, lowActive, inScene, inEffects, buildingDepth, internalDraw,
+            inRadar;
+static unsigned frame, sceneThread = 1, uiSnapHeight = 272;
+static DWORD GetCurrentThreadId() {
+    return 1;
+}
+static DWORD GetTickCount() {
+    return 1;
+}
+static bool LowScale(float&, float&) {
+    return false;
+}
+static void Poll() {
+}
+#include "../src/ui_snap.hpp"
+
+static void shadowRows() {
+    BYTE globals[80]{}, camera[0x68]{}, raster[0x21]{};
+    auto cam = camera;
+    auto target = raster;
+    auto rw = globals;
+    memcpy((void*)0xc97b24, &rw, sizeof rw);
+    memcpy(globals, &cam, sizeof cam);
+    memcpy(camera + 0x60, &target, sizeof target);
+    InstallRadar();
+    InstallUIRenderer();
+    static float row;
+    uiOriginalLine = [](UIVertex* v, int n, int a, int b) {
+        assert(n == 2 && a == 0 && b == 1 && v[a].y == v[b].y);
+        row = v[a].y;
+        return 7;
+    };
+    for (int h : {720, 1080, 1440, 2160}) {
+        *(int*)0xc17048 = h;
+        for (int type : {2, 5, 0x85, 2}) {
+            raster[0x20] = type;
+            for (bool on : {true, false, true}) {
+                enabled = on;
+                int distinct = 0;
+                float last = -1;
+                for (int y = 0; y < 64; y++) {
+                    UIVertex v[2]{};
+                    v[1].x = 63;
+                    v[0].y = v[1].y = float(y);
+                    assert(UILines(v, 2, 0, 1) == 7);
+                    if (type != 2 || !on)
+                        assert(row == y);
+                    distinct += last != row;
+                    last = row;
+                }
+                if (h == 1080 && on)
+                    printf("Im2D raster %d: %d/64 rows\n", type, distinct);
+                assert(type == 2 && on ? distinct < 64 : distinct == 64);
+            }
+        }
+    }
+    memset((void*)0xc97b24, 0, sizeof rw);
+}
 static void call(uintptr_t at, DWORD to) {
     *(BYTE*)at = 0xe8;
     uint32_t rel = to - at - 5;
@@ -96,6 +154,7 @@ int main() {
         assert(KeepMSAAOff(level) == 1);
         assert(*(UINT*)0xba6810 == 1 && *(UINT*)0xba6814 == 1 && *(UINT*)0xba681c == 17);
     }
+    shadowRows();
     munmap(p, 0x900000);
     puts("PASS: layout detection, foreign callbacks, modified calls, applied/pending MSAA");
 }
